@@ -203,9 +203,10 @@ export function defaultBoxItems(
   const items: PillBoxItem[] = [];
   for (const m of medications) {
     const own: PillBoxItem[] = [];
+    // Nothing before its first dose: days before a medication's first item hold none of it.
     const push = (fromDate: ISODate, d: Dose) => {
       const prev = own[own.length - 1];
-      if (!prev || !sameDose(prev, d)) own.push({ medicationId: m.id, fromDate, ...doseOf(d) });
+      if (prev ? !sameDose(prev, d) : dailyTotal(d) > 0) own.push({ medicationId: m.id, fromDate, ...doseOf(d) });
     };
     if (basis === "prepared") {
       push(range.startDate, regimenAt(m.regimens, range.preparedOn) ?? ZERO);
@@ -216,7 +217,7 @@ export function defaultBoxItems(
         .sort((a, b) => (a.effectiveFrom < b.effectiveFrom ? -1 : 1));
       for (const r of changes) push(r.effectiveFrom, r);
     }
-    if (own.some((it) => dailyTotal(it) > 0)) items.push(...own);
+    items.push(...own);
   }
   return items;
 }

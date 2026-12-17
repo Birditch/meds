@@ -38,13 +38,12 @@ describe("defaultBoxItems", () => {
     ]);
   });
 
-  it("follows each day's regimen, an item per change ('daily'), and leaves out what has nothing to take", () => {
+  it("follows each day's regimen, an item per change ('daily'), from a medication's first dose on", () => {
     expect(defaultBoxItems(meds, OLD_RANGE, "daily")).toEqual([
       { medicationId: 1, fromDate: "2026-12-27", morning: 1, noon: 0, evening: 1 },
       { medicationId: 1, fromDate: "2027-01-01", morning: 2, noon: 0, evening: 1 },
       { medicationId: 2, fromDate: "2026-12-27", morning: 0, noon: 0, evening: 1 },
       { medicationId: 2, fromDate: "2027-01-01", morning: 0, noon: 0, evening: 0 },
-      { medicationId: 3, fromDate: "2026-12-27", morning: 0, noon: 0, evening: 0 },
       { medicationId: 3, fromDate: "2027-01-01", morning: 1, noon: 0, evening: 0 },
     ]);
     expect(newBox.items).toEqual([

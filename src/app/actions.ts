@@ -798,7 +798,7 @@ export async function deleteStay(id: number): Promise<ActionResult> {
 /** A pill box's fields, checked: filled by today, of medications that exist. */
 async function pillBoxInput(input: PillBoxFields) {
   const box = parse(pillBoxSchema, input);
-  if (box.preparedOn > wallClock().date) throw new UserError("配药日期不能晚于今天：记的是已经配好的药盒");
+  if (box.preparedOn > wallClock().date) throw new UserError("分药日期不能晚于今天：记的是已经分好的药盒");
   const ids = [...new Set([...box.items.map((i) => i.medicationId), ...box.leftOut])];
   const found = await getDb().select({ id: medications.id }).from(medications).where(inArray(medications.id, ids));
   if (found.length !== ids.length) throw new UserError("有药品已被删除，请刷新后重新填写");

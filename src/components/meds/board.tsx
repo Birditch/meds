@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { fmtDate, type ISODate } from "@/lib/meds/dates";
+import { fmtDate, fmtDay, type ISODate } from "@/lib/meds/dates";
 import {
   describeReserve,
   describeShortfall,
@@ -155,7 +155,7 @@ export function Board(data: MedsData) {
                 onClick={() => openBoxes()}
               >
                 <TriangleAlertIcon className="size-3.5" />
-                药盒过时，{new Set(mismatches.map((x) => x.medicationId)).size} 种药要重配
+                药盒要重配（{new Set(mismatches.map((x) => x.medicationId)).size} 种药）
               </button>
             )}
             {gaps > 0 && (
@@ -541,8 +541,8 @@ function MedicationCard({
             {box.pills > 0 && (
               <span className="text-xs text-muted-foreground">
                 {box.pills <= status.balanceNow
-                  ? `其中药盒 ${fmtQty(box.pills)} 颗（配到 ${fmtDate(box.until!)}）· 药瓶 ${fmtQty(status.balanceNow - box.pills)} 颗`
-                  : `药盒里有 ${fmtQty(box.pills)} 颗，比记录的余量还多：请盘点`}
+                  ? `药盒 ${fmtQty(box.pills)} 颗 · 药瓶 ${fmtQty(status.balanceNow - box.pills)} 颗（药盒配到 ${fmtDay(box.until!).slice(5)}）`
+                  : `药盒里有 ${fmtQty(box.pills)} 颗，比余量还多，请盘点一次`}
               </span>
             )}
             {!taking && (
@@ -557,11 +557,11 @@ function MedicationCard({
             {boxMismatches.map((x) => (
               <p key={`${x.boxId}-${x.start}`} className="flex items-start gap-1.5">
                 <TriangleAlertIcon className="mt-px size-3.5 shrink-0" />
-                药盒过时：{mismatchText(x, today)}
+                药盒要重配：{mismatchText(x, today)}
               </p>
             ))}
             <button type="button" className="justify-self-start pl-5 text-primary underline-offset-4 hover:underline" onClick={() => onRefill(boxMismatches)}>
-              重配这几天
+              去重配
             </button>
           </div>
         )}

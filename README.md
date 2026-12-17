@@ -102,10 +102,11 @@ medication is fully covered** — e.g. `能吃到：2027.01.06 周三`, with
   missed doses. Undoing one counts the dose as taken again and takes back what it put in the
   reserve; undoing its 漏服放入 entry undoes the missed dose with it.
 - **Pill box (药盒 · 配药)** (药盒 on the board): the doses of the next days sorted ahead into a
-  pill box, recorded as one filling: the day it was filled (past days too), the days it holds and
-  each medication's 早 / 中 / 晚 pills, filled in from the regimen. When a regimen changes inside
-  the days, the form asks whether the box followed each day's regimen or the one of the day it
-  was filled (an old formula). Medications kept out of the box on purpose are unticked. The pills
+  pill box, recorded as one filling: the days it holds (past days too) and each medication's
+  早 / 中 / 晚 pills, filled in from the regimen. The day it was filled is optional: it defaults
+  to the first day (today for days still to come). When a regimen changes inside the days, the
+  form asks whether the box holds the new regimen or still the old one. Medications kept out of
+  the box on purpose are unticked. The pills
   are still at home and in the stock: filling a box changes no projection. A box filled later
   takes over the days it shares with an earlier one (those compartments were refilled; the old
   pills went back into the bottles, still in the stock). The card shows how many of the stock are

@@ -613,15 +613,15 @@ function BulkImportForm({
           <label className="flex items-start gap-2 rounded-lg border px-3 py-2 text-sm">
             <input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={withBox} onChange={(e) => setWithBox(e.target.checked)} />
             <span className="grid gap-0.5">
-              <span>余量只数了药瓶，药盒里还没吃的自动加上</span>
+              <span>只数药瓶就行，药盒里的自动加上</span>
               <span className="text-xs text-muted-foreground">
-                {boxedMeds.length} 种药的药盒里还有没吃的（
+                药盒里还有：
                 {boxedMeds
                   .slice(0, 4)
                   .map((m) => `${m.name} ${fmtQty(boxed.get(m.id)!.pills)} 颗`)
                   .join("、")}
-                {boxedMeds.length > 4 ? " 等" : ""}）。清点时间之前没吃的格子（漏服、住院），请倒回药瓶一起数。
-                {!withBox && " 不勾：填的余量已经包括药盒里的药。"}
+                {boxedMeds.length > 4 ? ` 等 ${boxedMeds.length} 种` : ""}。之前没吃掉的格子（漏服、住院），先倒回药瓶再数。
+                {!withBox && " 现在没勾：填的数要包括药盒里的。"}
               </span>
             </span>
           </label>

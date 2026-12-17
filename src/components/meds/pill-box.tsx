@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { addDays, diffDays, fmtDate, type ISODate } from "@/lib/meds/dates";
-import { fmtQty, formatRegimenShort } from "@/lib/meds/format";
+import { fmtQty } from "@/lib/meds/format";
 import {
   boxFor,
   boxThrough,
@@ -26,7 +26,7 @@ import {
 import { SLOTS, SLOT_LABEL, dailyTotal, type Dose, type Moment } from "@/lib/meds/simulate";
 import { shortDay } from "@/lib/meds/stay-effects";
 import type { ActionResult, MedicationRecord } from "@/lib/meds/types";
-import { PILL_BOX_MAX_DAYS, pillBoxSchema, type PillBoxFields } from "@/lib/meds/validation";
+import { pillBoxSchema, type PillBoxFields } from "@/lib/meds/validation";
 import { cn } from "@/lib/utils";
 import { DatePicker } from "./date-picker";
 import { FormError, SubmitButton, useActionForm } from "./forms";
@@ -40,22 +40,34 @@ const dayCount = (start: ISODate, end: ISODate) => diffDays(end, start) + 1;
 export const spanText = (start: ISODate, end: ISODate, ref: ISODate) =>
   start === end ? shortDay(start, ref) : `${shortDay(start, ref)}–${shortDay(end, ref)}`;
 
+/** "早1 晚1": the doses taken, the slots without one left out; "不吃" when there are none. */
+export function doseWords(d: Dose): string {
+  const parts = SLOTS.filter((s) => d[s] > 0).map((s) => `${SLOT_LABEL[s]}${fmtQty(d[s])}`);
+  return parts.length ? parts.join(" ") : "不吃";
+}
+
 /** The day the next dose is on: today, or tomorrow once today's evening is behind. */
 export const nextDoseDay = (now: Moment) => (now.slotsDone >= SLOTS.length ? addDays(now.date, 1) : now.date);
 
-/** "01.01–01.05 药盒里配的是 早1/中0/晚1，规律已改为 早2/中0/晚1" */
+/** "12.20–12.24 药盒里是早1 晚1，现在要吃早2 晚1" */
 export function mismatchText(x: BoxMismatch, ref: ISODate): string {
   const when = spanText(x.start, x.end, ref);
-  if (!x.boxed) return `${when} 要吃 ${formatRegimenShort(x.regimen)}，药盒里没配`;
-  if (dailyTotal(x.regimen) === 0) return `${when} 按规律不用吃，药盒里还配着 ${formatRegimenShort(x.boxed)}`;
-  return `${when} 药盒里配的是 ${formatRegimenShort(x.boxed)}，规律已改为 ${formatRegimenShort(x.regimen)}`;
+  if (!x.boxed) return `${when} 要吃${doseWords(x.regimen)}，药盒里没有`;
+  if (dailyTotal(x.regimen) === 0) return `${when} 已经不用吃了，药盒里还有（${doseWords(x.boxed)}）`;
+  return `${when} 药盒里是${doseWords(x.boxed)}，现在要吃${doseWords(x.regimen)}`;
 }
 
-/** What a medication's items in a box say: "早1/中0/晚1", or one part per change ("12.27 起 …；01.01 起 …"). */
+/** What a medication's items in a box say: "早1 晚1", or one part per change ("12.27 起早1 晚1；01.01 起早2 晚1"). */
 function itemsText(items: readonly PillBoxItem[], ref: ISODate): string {
-  if (items.length === 1) return formatRegimenShort(items[0]);
-  return items.map((i) => `${shortDay(i.fromDate, ref)} 起 ${formatRegimenShort(i)}`).join("；");
+  if (items.length === 1) return doseWords(items[0]);
+  return items.map((i) => `${shortDay(i.fromDate, ref)} 起${doseWords(i)}`).join("；");
 }
+
+/**
+ * The day a box counts as filled when nobody says: the day of its first compartment, or today
+ * for a box of days still to come (it cannot be filled later than today).
+ */
+const filledOn = (startDate: ISODate, today: ISODate) => (startDate < today ? startDate : today);
 
 /** A box to refill the days where the boxes no longer match the regimen: today on, through the last such day. */
 export function refillDraft(mismatches: readonly BoxMismatch[], now: Moment): BoxDraft | null {
@@ -104,10 +116,8 @@ export function PillBoxDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[94vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>药盒 · 配药</DialogTitle>
-          <DialogDescription>
-            把后面几天每顿的药提前从药瓶分进药盒，在这里记一笔：哪天配的、配了哪几天、每种药每顿几颗。可以补记以前配的。
-          </DialogDescription>
+          <DialogTitle>药盒</DialogTitle>
+          <DialogDescription>提前把几天的药分进药盒后，在这里记一下。</DialogDescription>
         </DialogHeader>
         {open && <PillBoxPanel boxes={boxes} medications={medications} mismatches={mismatches} now={now} draft={draft ?? null} />}
       </DialogContent>
@@ -133,7 +143,7 @@ function PillBoxPanel({
   const [editing, setEditing] = useState<number | null>(null);
   const byId = useMemo(() => new Map(medications.map((m) => [m.id, m])), [medications]);
   const through = boxThrough(boxes, now);
-  const rows = [...boxes].sort((a, b) => (a.preparedOn !== b.preparedOn ? (a.preparedOn < b.preparedOn ? 1 : -1) : b.id - a.id));
+  const rows = [...boxes].sort((a, b) => (a.startDate !== b.startDate ? (a.startDate < b.startDate ? 1 : -1) : b.id - a.id));
   const refill = refillDraft(mismatches, now);
 
   return (
@@ -142,23 +152,20 @@ function PillBoxPanel({
         <p>
           {through ? (
             <>
-              药盒配到 <b className="tabular-nums">{fmtDate(through)}</b>
-              <span className="text-muted-foreground">（还有 {dayCount(nextDoseDay(now), through)} 天）</span>
+              药盒配到 <b className="tabular-nums">{fmtDate(through)}</b>，还剩 {dayCount(nextDoseDay(now), through)} 天。
             </>
           ) : (
             <span className="text-muted-foreground">药盒里没有接下来要吃的药。</span>
           )}
         </p>
-        <p className="text-xs text-muted-foreground">
-          药盒里的药还在家里，照样算在当前余量里，「能吃到」不变。一键录入盘点时只数药瓶就行，药盒里还没吃的会自动加上。同一天配过两次的，以后配的为准：那几格原来的药算放回了药瓶，也照样算在余量里。
-        </p>
+        <p className="text-xs text-muted-foreground">药盒里的药也算在余量里。盘点时只数药瓶，药盒里的会自动加上。</p>
       </div>
 
       {mismatches.length > 0 && (
         <div className="grid gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
           <p className="flex items-start gap-1.5 font-medium">
             <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
-            药盒过时了：和现在的服用规律对不上
+            规律改了，药盒要重配
           </p>
           <ul className="grid gap-0.5 text-xs">
             {mismatches.map((x) => {
@@ -181,7 +188,7 @@ function PillBoxPanel({
                   setAdding(refill);
                 }}
               >
-                按现在的规律重配 {spanText(refill.startDate, refill.endDate, today)}
+                按新规律重配 {spanText(refill.startDate, refill.endDate, today)}
               </Button>
             </div>
           )}
@@ -199,7 +206,7 @@ function PillBoxPanel({
           }}
         >
           <PlusIcon />
-          新增配药
+          记一次配药
         </Button>
       </div>
 
@@ -211,7 +218,6 @@ function PillBoxPanel({
             boxes={boxes}
             now={now}
             draft={adding}
-            submitLabel="记下这次配药"
             onSubmit={addPillBox}
             onDone={() => {
               setAdding(null);
@@ -234,11 +240,10 @@ function PillBoxPanel({
                   now={now}
                   editing={b}
                   draft={b}
-                  submitLabel="保存"
                   onSubmit={(f) => updatePillBox(b.id, f)}
                   onDone={() => {
                     setEditing(null);
-                    toast.success("配药记录已保存");
+                    toast.success("已保存");
                   }}
                   onCancel={() => setEditing(null)}
                 />
@@ -288,26 +293,26 @@ function BoxRow({
         ? { label: "已吃完", variant: "secondary" as const }
         : { label: "已重配", variant: "secondary" as const }
       : box.startDate > today
-        ? { label: "还没开始", variant: "outline" as const }
+        ? { label: "未开始", variant: "outline" as const }
         : { label: "在用", variant: "default" as const };
   const medIds = [...new Set(box.items.map((i) => i.medicationId))];
-  const taken = supersededDays(boxes, box);
+  const redone = supersededDays(boxes, box);
   const range = spanText(box.startDate, box.endDate, today);
   return (
     <li className="grid gap-1.5 px-3 py-2 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium tabular-nums">{range}</span>
         <span className="text-xs text-muted-foreground tabular-nums">
-          {dayCount(box.startDate, box.endDate)} 天 · {shortDay(box.preparedOn, today)} 配
+          {dayCount(box.startDate, box.endDate)} 天
         </span>
         <Badge variant={state.variant}>{state.label}</Badge>
         <div className="ml-auto flex">
-          <Button variant="ghost" size="icon-sm" aria-label={`编辑 ${range} 的配药`} className="text-muted-foreground" onClick={onEdit}>
+          <Button variant="ghost" size="icon-sm" aria-label={`修改 ${range} 的配药`} className="text-muted-foreground" onClick={onEdit}>
             <PencilIcon />
           </Button>
           <ConfirmDelete
-            title="删除这次配药？"
-            description={`${fmtDate(box.startDate)} – ${fmtDate(box.endDate)}（${fmtDate(box.preparedOn)} 配）。删除后盘点不再把这次药盒里的药加上；这几天如果还有别的配药记录，以那次为准。余量和已有的盘点不受影响。`}
+            title="删除这次配药记录？"
+            description={`${fmtDate(box.startDate)} – ${fmtDate(box.endDate)}。只删除这条记录，余量不变。`}
             onConfirm={() => deletePillBox(box.id)}
           />
         </div>
@@ -318,19 +323,19 @@ function BoxRow({
           const items = box.items.filter((i) => i.medicationId === id);
           return (
             <li key={id}>
-              <span className="text-foreground">{m ? medName(m) : "已删除的药"}</span>：{itemsText(items, today)}（共 {fmtQty(boxTotal(box, id))} 颗）
+              <span className="text-foreground">{m ? medName(m) : "已删除的药"}</span>：{itemsText(items, today)}，共 {fmtQty(boxTotal(box, id))} 颗
             </li>
           );
         })}
       </ul>
       {box.leftOut.length > 0 && (
         <p className="text-xs text-muted-foreground">
-          没放进药盒：{box.leftOut.map((id) => (byId.get(id) ? medName(byId.get(id)!) : "已删除的药")).join("、")}
+          不放药盒：{box.leftOut.map((id) => (byId.get(id) ? medName(byId.get(id)!) : "已删除的药")).join("、")}
         </p>
       )}
-      {taken.map((t) => (
+      {redone.map((t) => (
         <p key={t.start} className="text-xs text-muted-foreground">
-          {spanText(t.start, t.end, today)} 以 {shortDay(t.by.preparedOn, today)} 配的那次为准（重配过）
+          {spanText(t.start, t.end, today)} 已重配，以重配的为准
         </p>
       ))}
     </li>
@@ -411,7 +416,6 @@ function PillBoxForm({
   now,
   editing,
   draft,
-  submitLabel,
   onSubmit,
   onDone,
   onCancel,
@@ -422,7 +426,6 @@ function PillBoxForm({
   /** The box being changed, if any. */
   editing?: PillBoxRecord;
   draft: BoxDraft;
-  submitLabel: string;
   onSubmit: (fields: PillBoxFields) => Promise<ActionResult>;
   onDone: () => void;
   onCancel: () => void;
@@ -430,6 +433,9 @@ function PillBoxForm({
   const today = now.date;
   const uid = useId();
   const [range, setRange] = useState<BoxDraft>({ preparedOn: draft.preparedOn, startDate: draft.startDate, endDate: draft.endDate });
+  // The day the box was filled is asked only when someone wants to say it: by default it is the
+  // first day's (or today, for days still to come), which is all a count needs to know.
+  const [askFilled, setAskFilled] = useState(() => draft.preparedOn !== filledOn(draft.startDate, today));
   // A stored box shows the basis its doses follow; none when they were changed by hand.
   const [basis, setBasis] = useState<BoxBasis | null>(() => (editing ? basisOf(medications, editing) : "daily"));
   const [rows, setRows] = useState<Rows>(() => (editing ? rowsOfBox(medications, editing) : rowsFor(medications, range, "daily", {}, false)));
@@ -445,18 +451,25 @@ function PillBoxForm({
     if (editing) setRefilled(true);
   };
   const days = dayCount(range.startDate, range.endDate);
+  const length = Math.max(1, days);
+  const setStart = (startDate: ISODate) => {
+    const preparedOn = !askFilled ? filledOn(startDate, today) : range.preparedOn > startDate ? startDate : range.preparedOn;
+    change({ preparedOn, startDate, endDate: addDays(startDate, length - 1) });
+  };
   const setDays = (n: number) => change({ ...range, endDate: addDays(range.startDate, n - 1) });
 
   const changes = regimenChangesIn(medications, range);
+  const changeDays = [...new Set(changes.map((c) => c.from))].sort();
+  const changedNames = [...new Set(changes.map((c) => medications.find((m) => m.id === c.medicationId)?.name ?? ""))];
   const shown = medications.filter((m) => rows[m.id]);
-  const nameOf = (id: number) => medications.find((m) => m.id === id)?.name ?? "";
 
   // The days this box shares with others: the one filled later holds them.
+  const valid = range.endDate >= range.startDate;
   const self: PillBoxRecord = { id: editing?.id ?? Number.MAX_SAFE_INTEGER, ...range, items: [], leftOut: [] };
   const others = boxes.filter((b) => b.id !== editing?.id);
-  const together = range.endDate >= range.startDate ? [...others, self] : others;
-  const takesOver = others.flatMap((b) => supersededDays(together, b).filter((r) => r.by.id === self.id).map((r) => ({ ...r, of: b })));
-  const keptBy = range.endDate >= range.startDate ? supersededDays(together, self) : [];
+  const together = valid ? [...others, self] : others;
+  const takesOver = [...new Set(others.flatMap((b) => supersededDays(together, b).filter((r) => r.by.id === self.id).map((r) => spanText(r.start, r.end, today))))];
+  const keptBy = valid ? [...new Set(supersededDays(together, self).map((r) => spanText(r.start, r.end, today)))] : [];
 
   const setRow = (id: number, patch: Partial<MedRow>) => setRows((r) => ({ ...r, [id]: { ...r[id], ...patch } }));
   const totalOf = (row: MedRow) => {
@@ -464,7 +477,7 @@ function PillBoxForm({
       const d = parseDose(s.doses);
       return d ? [{ medicationId: 0, fromDate: s.fromDate, ...d }] : [];
     });
-    return range.endDate >= range.startDate ? boxTotal({ ...self, items }, 0) : 0;
+    return valid ? boxTotal({ ...self, items }, 0) : 0;
   };
 
   return (
@@ -479,7 +492,7 @@ function PillBoxForm({
           if (row.state === "out") leftOut.push(m.id);
           if (row.state !== "in") continue;
           const segments = row.segments.map((s) => ({ fromDate: s.fromDate, dose: parseDose(s.doses) }));
-          if (segments.some((s) => !s.dose)) return setError(`${medName(m)}：每次颗数只能是整数或 0.5 的倍数`);
+          if (segments.some((s) => !s.dose)) return setError(`${medName(m)}：颗数只能是整数或半颗`);
           if (segments.every((s) => dailyTotal(s.dose!) === 0)) continue;
           items.push(...segments.map((s) => ({ medicationId: m.id, fromDate: s.fromDate, ...s.dose! })));
         }
@@ -488,57 +501,63 @@ function PillBoxForm({
         submit(() => onSubmit(parsed.data), onDone);
       }}
     >
-      <div className="grid gap-3 sm:grid-cols-3">
-        <div className="grid gap-2">
-          <Label htmlFor={`${uid}-prepared`}>哪天配的</Label>
-          <DatePicker
-            id={`${uid}-prepared`}
-            label="配药日期"
-            value={range.preparedOn}
-            max={today}
-            today={today}
-            onChange={(preparedOn) => {
-              // The box cannot begin before it was filled; the number of days stays.
-              const startDate = range.startDate < preparedOn ? preparedOn : range.startDate;
-              change({ preparedOn, startDate, endDate: addDays(startDate, Math.max(1, days) - 1) });
-            }}
-          />
+      <div className="grid gap-2">
+        <span className="text-sm font-medium">药盒里装的是哪几天的药</span>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <div className="grid gap-1">
+            <Label htmlFor={`${uid}-start`} className="text-xs text-muted-foreground">
+              第一天
+            </Label>
+            <DatePicker id={`${uid}-start`} label="药盒第一天" value={range.startDate} today={today} onChange={setStart} />
+          </div>
+          <div className="grid gap-1">
+            <Label htmlFor={`${uid}-end`} className="text-xs text-muted-foreground">
+              最后一天
+            </Label>
+            <DatePicker id={`${uid}-end`} label="药盒最后一天" value={range.endDate} today={today} onChange={(endDate) => change({ ...range, endDate })} />
+          </div>
         </div>
-        <div className="grid gap-2">
-          <Label htmlFor={`${uid}-start`}>从哪天的药</Label>
-          <DatePicker
-            id={`${uid}-start`}
-            label="药盒第一天"
-            value={range.startDate}
-            today={today}
-            onChange={(startDate) => change({ ...range, startDate, endDate: addDays(startDate, Math.max(1, days) - 1) })}
-          />
+        <div className="flex flex-wrap items-center gap-1.5 text-sm">
+          <span className={cn("tabular-nums", days > 0 ? "text-muted-foreground" : "text-destructive")}>
+            {days > 0 ? `共 ${days} 天` : "最后一天不能早于第一天"}
+          </span>
+          {[7, 10, 14].map((n) => (
+            <Button key={n} type="button" size="xs" variant={days === n ? "secondary" : "outline"} onClick={() => setDays(n)}>
+              {n} 天
+            </Button>
+          ))}
         </div>
-        <div className="grid gap-2">
-          <Label htmlFor={`${uid}-end`}>配到哪天</Label>
-          <DatePicker id={`${uid}-end`} label="药盒最后一天" value={range.endDate} today={today} onChange={(endDate) => change({ ...range, endDate })} />
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5 text-sm">
-        <span className="text-muted-foreground tabular-nums">{days > 0 ? `共 ${days} 天` : "最后一天不能早于第一天"}</span>
-        {[7, 10, 14].map((n) => (
-          <Button key={n} type="button" size="xs" variant={days === n ? "secondary" : "outline"} onClick={() => setDays(n)}>
-            {n} 天
-          </Button>
-        ))}
+        {askFilled ? (
+          <div className="grid gap-1 sm:max-w-[calc(50%-0.25rem)]">
+            <Label htmlFor={`${uid}-filled`} className="text-xs text-muted-foreground">
+              哪天分好的（选填，记不清就不用改）
+            </Label>
+            <DatePicker
+              id={`${uid}-filled`}
+              label="分药日期"
+              value={range.preparedOn}
+              max={filledOn(range.startDate, today)}
+              today={today}
+              onChange={(preparedOn) => change({ ...range, preparedOn })}
+            />
+          </div>
+        ) : (
+          <button type="button" className="justify-self-start text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline" onClick={() => setAskFilled(true)}>
+            比第一天提前几天就分好了？（选填）
+          </button>
+        )}
       </div>
 
       {changes.length > 0 && (
         <div className="grid gap-2 rounded-lg border border-sky-300 bg-sky-50/60 p-3 text-sm dark:border-sky-800 dark:bg-sky-950/40">
           <p>
-            {[...new Set(changes.map((c) => nameOf(c.medicationId)))].join("、")}在 {shortDay(range.preparedOn, today)} 配药之后换了规律（
-            {[...new Set(changes.map((c) => shortDay(c.from, today)))].join("、")} 起）。这次配药是按：
+            {changeDays.map((d) => shortDay(d, today)).join("、")} 起换了新规律（{changedNames.join("、")}）。换了之后的那几天，药盒里分的是：
           </p>
-          <div role="radiogroup" aria-label="按哪套规律配的" className="grid gap-1.5">
+          <div role="radiogroup" aria-label="药盒里分的是新规律还是旧规律" className="grid gap-1.5 sm:grid-cols-2">
             {(
               [
-                ["daily", "每天按当天的规律", "换规律前后的日子各按各的，配的时候已经知道新配方"],
-                ["prepared", `都按 ${shortDay(range.preparedOn, today)}（配药那天）的规律`, "配的时候还是旧配方：换规律之后那几天会提示过时"],
+                ["daily", "新规律", "分药时已经按新规律分好"],
+                ["prepared", "旧规律", "分药时还没换；之后会提醒重配"],
               ] as const
             ).map(([value, label, hint]) => (
               <button
@@ -561,9 +580,9 @@ function PillBoxForm({
       )}
 
       <div className="grid gap-2">
-        <span className="text-sm font-medium">药盒里每种药每顿几颗</span>
+        <span className="text-sm font-medium">每种药每顿几颗</span>
         {shown.length === 0 ? (
-          <p className="rounded-lg border border-dashed py-6 text-center text-sm text-muted-foreground">这几天没有要按规律吃的药。</p>
+          <p className="rounded-lg border border-dashed py-6 text-center text-sm text-muted-foreground">这几天没有要吃的药。</p>
         ) : (
           <ul className="grid gap-2">
             {shown.map((m) => {
@@ -581,22 +600,20 @@ function PillBoxForm({
                     <span className="font-medium">{m.name}</span>
                     <span className="text-xs text-muted-foreground">{m.dosage}</span>
                     <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-                      {on ? `共 ${fmtQty(totalOf(row))} 颗` : row.state === "out" ? "不放药盒" : "这次没配"}
+                      {on ? `共 ${fmtQty(totalOf(row))} 颗` : row.state === "out" ? "不放药盒" : "没放"}
                     </span>
                   </label>
                   {on &&
                     row.segments.map((s, i) => (
                       <div key={s.fromDate} className="flex flex-wrap items-center gap-1.5 pl-6 text-sm">
                         {row.segments.length > 1 && (
-                          <span className="w-20 text-xs text-muted-foreground tabular-nums">
-                            {shortDay(s.fromDate, today)} 起
-                          </span>
+                          <span className="w-16 text-xs text-muted-foreground tabular-nums">{shortDay(s.fromDate, today)} 起</span>
                         )}
                         {SLOTS.map((slot) => (
                           <span key={slot} className="flex items-center gap-1">
                             <span className="text-muted-foreground">{SLOT_LABEL[slot]}</span>
                             <Input
-                              aria-label={`${m.name} ${row.segments.length > 1 ? `${shortDay(s.fromDate, today)} 起` : ""}${SLOT_LABEL[slot]}（颗/次）`}
+                              aria-label={`${m.name} ${row.segments.length > 1 ? `${shortDay(s.fromDate, today)} 起` : ""}${SLOT_LABEL[slot]}（颗）`}
                               inputMode="decimal"
                               placeholder="0"
                               className="h-8 w-14 text-center tabular-nums"
@@ -611,7 +628,7 @@ function PillBoxForm({
                             />
                           </span>
                         ))}
-                        <span className="text-xs text-muted-foreground">颗/次</span>
+                        <span className="text-xs text-muted-foreground">颗</span>
                       </div>
                     ))}
                 </li>
@@ -620,35 +637,30 @@ function PillBoxForm({
           </ul>
         )}
         <p className="text-xs text-muted-foreground">
-          颗数按服用规律填好了，和实际分的不一样就改。不放进药盒、单独吃的药把勾去掉，规律改了也不会提示它过时。
-          {refilled && editing && " 改了日期后，颗数已按规律重新填写。"}
+          已按服用规律填好，和实际分的不一样就改。不放药盒的药，把勾去掉。
+          {refilled && editing && " 改了日期，颗数已按规律重新填好。"}
         </p>
       </div>
 
       {(takesOver.length > 0 || keptBy.length > 0) && (
         <ul className="grid gap-1 text-xs text-muted-foreground">
           {takesOver.map((t) => (
-            <li key={`${t.of.id}-${t.start}`}>
-              {shortDay(t.of.preparedOn, today)} 配的药盒里 {spanText(t.start, t.end, today)} 这几天以这次为准：那几格原来的药算放回了药瓶，照样在余量里。
-            </li>
+            <li key={`over-${t}`}>{t} 之前配过，以这次为准。</li>
           ))}
           {keptBy.map((t) => (
-            <li key={`kept-${t.start}`} className="text-amber-700 dark:text-amber-400">
-              {spanText(t.start, t.end, today)} 已经有 {shortDay(t.by.preparedOn, today)} 配的（比这次晚），仍以那次为准。
+            <li key={`kept-${t}`} className="text-amber-700 dark:text-amber-400">
+              {t} 后来又重配过，这几天以重配的为准。
             </li>
           ))}
         </ul>
       )}
 
-      <p className="text-xs text-muted-foreground">
-        最多 {PILL_BOX_MAX_DAYS} 天。配药不会改变余量：药只是从药瓶挪进了药盒。
-      </p>
       <FormError>{error}</FormError>
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" onClick={onCancel}>
           取消
         </Button>
-        <SubmitButton pending={pending}>{submitLabel}</SubmitButton>
+        <SubmitButton pending={pending}>保存</SubmitButton>
       </div>
     </form>
   );
