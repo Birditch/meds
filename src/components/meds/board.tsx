@@ -3,7 +3,9 @@
 import { ArchiveIcon, ChartSplineIcon, ClipboardListIcon, DatabaseIcon, LayoutGridIcon, PillIcon, PlusIcon, SearchIcon, SettingsIcon, TagIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useTransition } from "react";
+import { toast } from "sonner";
+import { fillBoxFromReserve } from "@/app/actions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -68,6 +70,7 @@ export function Board(data: MedsData) {
   const inBoxNow = useMemo(() => new Map(medications.map((m) => [m.id, inBox(boxes, m.id, now)])), [boxes, medications, now]);
   const boxedThrough = useMemo(() => boxThrough(boxes, now), [boxes, now]);
   const mismatches = useMemo(() => boxMismatches(boxes, medications, now, pauses), [boxes, medications, now, pauses]);
+  const stockNow = useMemo(() => new Map(medications.map((m) => [m.id, statuses.get(m.id)?.balanceNow ?? 0])), [medications, statuses]);
   const [boxDialog, setBoxDialog] = useState<{ draft: BoxDraft | null } | null>(null);
   const openBoxes = (draft: BoxDraft | null = null) => setBoxDialog({ draft });
   const [creating, setCreating] = useState(false);
@@ -377,6 +380,7 @@ export function Board(data: MedsData) {
         onOpenChange={(o) => !o && setBoxDialog(null)}
         boxes={boxes}
         medications={medications}
+        stock={stockNow}
         mismatches={mismatches}
         now={now}
         draft={boxDialog?.draft}
@@ -422,6 +426,47 @@ function Row({ label, children }: { label: React.ReactNode; children: React.Reac
       <span className="shrink-0 text-muted-foreground">{label}</span>
       <div className="grid justify-items-end text-right tabular-nums">{children}</div>
     </div>
+  );
+}
+
+/**
+ * 已配（药盒）: the pills of the stock already sorted into the pill box. More of them than the stock
+ * has: the rest came out of the reserve when the box was filled, which 从储备补上 records.
+ */
+function BoxedRow({ medication, box, stock }: { medication: MedicationRecord; box: InBox; stock: number }) {
+  const [pending, startTransition] = useTransition();
+  const extra = Math.max(0, Math.round((box.pills - stock) * 2) / 2);
+  const take = Math.min(extra, Math.max(0, medication.reserve));
+  return (
+    <Row label="已配（药盒）">
+      <span>{fmtQty(box.pills)} 颗</span>
+      <span className="text-xs text-muted-foreground">
+        配到 {fmtDay(box.until!).slice(5)} · 算在剩余里{extra === 0 && `，药瓶里还有 ${fmtQty(stock - box.pills)} 颗`}
+      </span>
+      {extra > 0 && (
+        <>
+          <span className="text-xs text-amber-700 dark:text-amber-400">
+            比今日当前剩余多 {fmtQty(extra)} 颗，{take > 0 ? "是配药时从储备拿的？" : "储备里也没有，请盘点一次"}
+          </span>
+          {take > 0 && (
+            <button
+              type="button"
+              disabled={pending}
+              className="text-xs text-primary underline-offset-4 hover:underline disabled:opacity-50"
+              onClick={() =>
+                startTransition(async () => {
+                  const r = await fillBoxFromReserve(medication.id, take);
+                  if (r.ok) toast.success(`已从储备转 ${fmtQty(take)} 颗到当前剩余`);
+                  else toast.error(r.error);
+                })
+              }
+            >
+              从储备补上 {fmtQty(take)} 颗{take < extra ? `（储备只有这么多）` : ""}
+            </button>
+          )}
+        </>
+      )}
+    </Row>
   );
 }
 
@@ -538,13 +583,6 @@ function MedicationCard({
           <Row label="今日当前剩余">
             <span className="text-xl font-semibold">{fmtQty(status.balanceNow)} 颗</span>
             {multi ? <PackAmounts shares={shares} of="stock" /> : balanceNote && <span className="text-xs text-muted-foreground">{balanceNote}</span>}
-            {box.pills > 0 && (
-              <span className="text-xs text-muted-foreground">
-                {box.pills <= status.balanceNow
-                  ? `药盒 ${fmtQty(box.pills)} 颗 · 药瓶 ${fmtQty(status.balanceNow - box.pills)} 颗（药盒配到 ${fmtDay(box.until!).slice(5)}）`
-                  : `药盒里有 ${fmtQty(box.pills)} 颗，比余量还多，请盘点一次`}
-              </span>
-            )}
             {!taking && (
               <button type="button" className="text-xs text-primary underline-offset-4 hover:underline" onClick={onTransfer}>
                 转入储备
@@ -552,6 +590,7 @@ function MedicationCard({
             )}
           </Row>
         )}
+        {box.pills > 0 && <BoxedRow medication={medication} box={box} stock={status.balanceNow} />}
         {boxMismatches.length > 0 && (
           <div className="grid gap-1 text-xs text-amber-700 dark:text-amber-400">
             {boxMismatches.map((x) => (
@@ -623,7 +662,7 @@ function MedicationCard({
           <PlusIcon />
           {taking ? "补药" : "补进储备"}
         </Button>
-        <Button size="sm" variant="outline" onClick={onReserve} title="补进储备、取用到当前、消耗（含服用）、盘点或把当前余量转入储备">
+        <Button size="sm" variant="outline" onClick={onReserve} title="补进储备、取用到当前、丢弃或消耗（含服用）、盘点或把当前余量转入储备">
           <ArchiveIcon />
           管理储备
         </Button>

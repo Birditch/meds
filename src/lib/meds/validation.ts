@@ -212,6 +212,9 @@ export const pillBoxSchema = z
   .refine((v) => v.items.some((i) => dailyTotal(i) > 0), "药盒里至少要放一种药")
   .refine((v) => !v.items.some((i) => v.leftOut.includes(i.medicationId)), "一种药不能既放进药盒又不放");
 
+/** Pills of a medication taken out of its reserve into the stock because the pill box holds them. */
+export const boxDrawsSchema = z.array(z.object({ medicationId: idSchema, quantity: quantitySchema })).max(500, "药品太多");
+
 export type MedicationFields = z.input<typeof medicationSchema>;
 export type MedicationInfoFields = z.input<typeof medicationInfoSchema>;
 export type CatalogTagsFields = z.input<typeof catalogTagsSchema>;
@@ -227,3 +230,4 @@ export type ReserveDrawsFields = z.infer<typeof reserveDrawsSchema>;
 export type CreateMedicationFields = z.input<typeof createMedicationSchema>;
 export type ImportFields = z.input<typeof importSchema>;
 export type PillBoxFields = z.input<typeof pillBoxSchema>;
+export type BoxDrawsFields = z.input<typeof boxDrawsSchema>;

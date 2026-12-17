@@ -824,7 +824,7 @@ export function ReserveDialog({
 const RESERVE_TABS = [
   ["restock", "补进储备"],
   ["draw", "取用到当前"],
-  ["use", "消耗储备"],
+  ["use", "丢弃/消耗"],
   ["count", "盘点储备"],
   ["transfer", "当前转入储备"],
 ] as const;

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  templateBox,
+  withHabits,
   boxDose,
   boxFor,
   boxMismatches,
@@ -24,14 +26,14 @@ const meds = [A, B, C];
 
 // Filled 12-26 for ten days, 12-27 to 01-05, before the new regimen was known.
 const OLD_RANGE = { preparedOn: "2026-12-26", startDate: "2026-12-27", endDate: "2027-01-05" };
-const oldBox: PillBoxRecord = { id: 10, ...OLD_RANGE, items: defaultBoxItems(meds, OLD_RANGE, "prepared"), leftOut: [] };
+const oldBox: PillBoxRecord = { id: 10, ...OLD_RANGE, items: defaultBoxItems(meds, OLD_RANGE, "first"), leftOut: [] };
 // Refilled 12-31 for 01-01 to 01-05 with the new regimen.
 const NEW_RANGE = { preparedOn: "2026-12-31", startDate: "2027-01-01", endDate: "2027-01-05" };
 const newBox: PillBoxRecord = { id: 11, ...NEW_RANGE, items: defaultBoxItems(meds, NEW_RANGE, "daily"), leftOut: [] };
 const both = [oldBox, newBox];
 
 describe("defaultBoxItems", () => {
-  it("fills every day with the regimen of the day it is filled ('prepared')", () => {
+  it("fills every day with the first day's regimen ('first')", () => {
     expect(oldBox.items).toEqual([
       { medicationId: 1, fromDate: "2026-12-27", morning: 1, noon: 0, evening: 1 },
       { medicationId: 2, fromDate: "2026-12-27", morning: 0, noon: 0, evening: 1 },
@@ -52,16 +54,15 @@ describe("defaultBoxItems", () => {
     ]);
   });
 
-  it("names the medications whose regimen changes after the box is filled", () => {
+  it("names the medications whose regimen changes after the box's first day", () => {
     expect(regimenChangesIn(meds, OLD_RANGE)).toEqual([
       { medicationId: 1, from: "2027-01-01" },
       { medicationId: 2, from: "2027-01-01" },
       { medicationId: 3, from: "2027-01-01" },
     ]);
-    // Filled the day before the change: still a choice between the two.
-    expect(regimenChangesIn(meds, NEW_RANGE).map((c) => c.medicationId)).toEqual([1, 2, 3]);
+    // A box beginning on the day of the change holds it whole: nothing to ask.
+    expect(regimenChangesIn(meds, NEW_RANGE)).toEqual([]);
     expect(regimenChangesIn(meds, { ...OLD_RANGE, endDate: "2026-12-31" })).toEqual([]);
-    expect(regimenChangesIn(meds, { preparedOn: "2027-01-01", startDate: "2027-01-01", endDate: "2027-01-05" })).toEqual([]);
   });
 });
 
@@ -151,6 +152,62 @@ describe("boxMismatches: a box out of date", () => {
       ["2027-01-02", "2027-01-02"],
       ["2027-01-04", "2027-01-05"],
     ]);
+  });
+});
+
+describe("boxMismatches: doses put in on purpose", () => {
+  // Filled 12-17 for 12-17 to 01-02 with only A's morning dose; B kept out without saying so.
+  const partial: PillBoxRecord = {
+    id: 20,
+    preparedOn: "2026-12-17",
+    startDate: "2026-12-17",
+    endDate: "2027-01-02",
+    items: [{ medicationId: 1, fromDate: "2026-12-17", morning: 1, noon: 0, evening: 0 }],
+    leftOut: [],
+  };
+
+  it("are left alone while the regimen is older than the box, and flagged once a newer one starts", () => {
+    expect(boxMismatches([partial], [A, B], { date: "2026-12-17", slotsDone: 0 })).toEqual([
+      { boxId: 20, medicationId: 1, start: "2027-01-01", end: "2027-01-02", boxed: { morning: 1, noon: 0, evening: 0 }, regimen: { morning: 2, noon: 0, evening: 1 } },
+    ]);
+  });
+});
+
+describe("withHabits: a new box filled like the last one", () => {
+  const last: PillBoxRecord = {
+    id: 30,
+    preparedOn: "2026-12-17",
+    startDate: "2026-12-17",
+    endDate: "2026-12-30",
+    items: [{ medicationId: 1, fromDate: "2026-12-17", morning: 1, noon: 0, evening: 0 }],
+    leftOut: [2],
+  };
+  const oneDay: PillBoxRecord = { ...last, id: 31, endDate: "2026-12-17", items: [], leftOut: [1, 2, 3] };
+
+  it("is the box reaching furthest", () => {
+    expect(templateBox([last, oneDay])?.id).toBe(30);
+    expect(templateBox([])).toBeNull();
+  });
+
+  it("keeps out what it kept out and leaves empty the doses it left empty", () => {
+    const items = defaultBoxItems(meds, { startDate: "2026-12-31", endDate: "2027-01-03" }, "daily");
+    expect(withHabits(items, last, meds)).toEqual({
+      items: [
+        { medicationId: 1, fromDate: "2026-12-31", morning: 1, noon: 0, evening: 0 },
+        { medicationId: 1, fromDate: "2027-01-01", morning: 2, noon: 0, evening: 0 },
+        { medicationId: 3, fromDate: "2027-01-01", morning: 1, noon: 0, evening: 0 },
+      ],
+      leftOut: [2],
+    });
+    expect(withHabits(items, null, meds).items).toEqual(items);
+  });
+
+  it("brings in a dose the regimen did not have when the template was filled", () => {
+    // D was 早1 only when the template was filled; from 12-31 it is 早1 晚1.
+    const D = { id: 4, regimens: [reg("2026-12-01", 1, 0, 0), reg("2026-12-31", 1, 0, 1)] };
+    const template: PillBoxRecord = { ...last, items: [{ medicationId: 4, fromDate: "2026-12-17", morning: 1, noon: 0, evening: 0 }], leftOut: [] };
+    const items = defaultBoxItems([D], { startDate: "2026-12-31", endDate: "2027-01-03" }, "daily");
+    expect(withHabits(items, template, [D]).items).toEqual([{ medicationId: 4, fromDate: "2026-12-31", morning: 1, noon: 0, evening: 1 }]);
   });
 });
 

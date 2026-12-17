@@ -21,6 +21,7 @@ import {
   medicationInfoSchema,
   packSchema,
   pillBoxSchema,
+  boxDrawsSchema,
   quantitySchema,
   regimenSchema,
   reserveDrawSchema,
@@ -37,6 +38,7 @@ import {
   type MedicationInfoFields,
   type PackFields,
   type PillBoxFields,
+  type BoxDrawsFields,
   type RegimenFields,
   type ReserveDrawFields,
   type ReserveUseFields,
@@ -809,18 +811,47 @@ async function writeItems(tx: Tx, boxId: number, items: PillBoxFields["items"]) 
   if (items.length) await tx.insert(pillBoxItems).values(items.map((i) => ({ boxId, ...i })));
 }
 
-/** 配药: records a pill box filled with the doses of some days; a later one takes over the days it shares with an earlier one. */
-export async function addPillBox(input: PillBoxFields): Promise<ActionResult> {
+/** Where pills taken out of the reserve for the pill box came from, on the lists. */
+const BOX_DRAW_SOURCE = "配药时从储备拿出，放进药盒";
+
+/**
+ * The pill box holds more of a medication than its stock has: the rest came out of the reserve.
+ * Takes `quantity` out of its packs' reserves today (the default first) into the stock.
+ */
+async function drawForBox(tx: Tx, medicationId: number, quantity: number) {
+  const date = wallClock().date;
+  let left = quantity;
+  for (const { id } of await packsOf(tx, medicationId)) {
+    if (left <= 0) break;
+    const pack = await lockPack(tx, id);
+    const take = Math.min(pack.reserve, left);
+    if (take <= 0) continue;
+    await draw(tx, pack, date, take, BOX_DRAW_SOURCE);
+    left -= take;
+  }
+  if (left > 0) throw new UserError(`储备不够：还差 ${left} 颗，请先盘点储备`);
+}
+
+async function drawAllForBox(tx: Tx, draws: BoxDrawsFields) {
+  for (const d of parse(boxDrawsSchema, draws)) await drawForBox(tx, d.medicationId, d.quantity);
+}
+
+/**
+ * 配药: records a pill box filled with the doses of some days; a later one takes over the days it
+ * shares with an earlier one. `draws`: pills of the box that came out of the reserve.
+ */
+export async function addPillBox(input: PillBoxFields, draws: BoxDrawsFields = []): Promise<ActionResult> {
   return run(async () => {
     const { items, ...box } = await pillBoxInput(input);
     await getDb().transaction(async (tx) => {
       const [row] = await tx.insert(pillBoxes).values(box).returning({ id: pillBoxes.id });
       await writeItems(tx, row.id, items);
+      await drawAllForBox(tx, draws);
     });
   });
 }
 
-export async function updatePillBox(id: number, input: PillBoxFields): Promise<ActionResult> {
+export async function updatePillBox(id: number, input: PillBoxFields, draws: BoxDrawsFields = []): Promise<ActionResult> {
   return run(async () => {
     const boxId = parse(idSchema, id);
     const { items, ...box } = await pillBoxInput(input);
@@ -829,7 +860,18 @@ export async function updatePillBox(id: number, input: PillBoxFields): Promise<A
       if (rows.length === 0) throw new UserError("这次配药记录不存在或已被删除");
       await tx.delete(pillBoxItems).where(eq(pillBoxItems.boxId, boxId));
       await writeItems(tx, boxId, items);
+      await drawAllForBox(tx, draws);
     });
+  });
+}
+
+/** 从储备补上: the pill box holds more than the stock; the rest came out of the reserve. */
+export async function fillBoxFromReserve(medicationId: number, quantity: number): Promise<ActionResult> {
+  return run(async () => {
+    const medId = parse(idSchema, medicationId);
+    const pills = parse(quantitySchema, quantity);
+    await assertMedication(medId);
+    await getDb().transaction((tx) => drawForBox(tx, medId, pills));
   });
 }
 

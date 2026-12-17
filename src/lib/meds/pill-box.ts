@@ -134,9 +134,10 @@ export interface BoxMismatch {
 }
 
 /**
- * Where the box is out of date, from `now` on: a medication in it whose regimen is not what was
- * sorted (过时: the regimen changed after the box was filled), or one being taken those days that
- * is not in it and was not left out on purpose. Hospital days are left alone (nothing is taken
+ * Where the box is out of date, from `now` on: days whose regimen began after the box was filled
+ * (过时) and differs from what is in it, or asks for a medication that is not in it and was not
+ * left out on purpose. Doses that differ from a regimen older than the box were put in that way on
+ * purpose (only the morning one, say) and are left alone. So are hospital days (nothing is taken
  * from the box then); today only counts the doses still to come. Runs of days with the same
  * difference are one entry, in date order.
  */
@@ -158,8 +159,10 @@ export function boxMismatches(
       let found: BoxMismatch | null = null;
       if (box && !paused) {
         const boxed = boxDose(box, m.id, date);
-        const regimen = doseOf(regimenAt(m.regimens, date) ?? ZERO);
-        const differs = slots.some((i) => toHalves((boxed ?? ZERO)[SLOTS[i]]) !== toHalves(regimen[SLOTS[i]]));
+        const current = regimenAt(m.regimens, date);
+        const regimen = doseOf(current ?? ZERO);
+        const newer = current !== null && current.effectiveFrom > box.preparedOn;
+        const differs = newer && slots.some((i) => toHalves((boxed ?? ZERO)[SLOTS[i]]) !== toHalves(regimen[SLOTS[i]]));
         if (differs && (boxed || !box.leftOut.includes(m.id))) {
           found = { boxId: box.id, medicationId: m.id, start: date, end: date, boxed, regimen };
         }
@@ -187,17 +190,16 @@ export function boxMismatches(
 }
 
 /** How the doses of a new box are filled in: each day's own regimen, or the regimen of the day it is filled for every day. */
-export type BoxBasis = "daily" | "prepared";
+export type BoxBasis = "daily" | "first";
 
 /**
- * The doses a box for `[startDate, endDate]` filled on `preparedOn` gets to begin with, per
- * medication (only those with something to take): each day's regimen, one item per change
- * ("daily"), or the regimen on `preparedOn` for every day ("prepared", a box filled before a
- * new regimen was known).
+ * The doses a box for `[startDate, endDate]` gets to begin with, per medication (only those with
+ * something to take): each day's regimen, one item per change ("daily"), or the first day's
+ * regimen for every day ("first": filled before a new regimen inside those days was known).
  */
 export function defaultBoxItems(
   medications: readonly { id: number; regimens: readonly RegimenInput[] }[],
-  range: { preparedOn: ISODate; startDate: ISODate; endDate: ISODate },
+  range: { startDate: ISODate; endDate: ISODate },
   basis: BoxBasis,
 ): PillBoxItem[] {
   const items: PillBoxItem[] = [];
@@ -208,8 +210,8 @@ export function defaultBoxItems(
       const prev = own[own.length - 1];
       if (prev ? !sameDose(prev, d) : dailyTotal(d) > 0) own.push({ medicationId: m.id, fromDate, ...doseOf(d) });
     };
-    if (basis === "prepared") {
-      push(range.startDate, regimenAt(m.regimens, range.preparedOn) ?? ZERO);
+    if (basis === "first") {
+      push(range.startDate, regimenAt(m.regimens, range.startDate) ?? ZERO);
     } else {
       push(range.startDate, regimenAt(m.regimens, range.startDate) ?? ZERO);
       const changes = m.regimens
@@ -223,20 +225,66 @@ export function defaultBoxItems(
 }
 
 /**
- * Medications whose regimen changes after the day a box is filled and on or before its last day:
- * a box filled before the change may still hold the old doses ("prepared" basis).
+ * Medications whose regimen changes after a box's first day and on or before its last: the box
+ * may hold the new doses from then on ("daily") or still the first day's ("first").
  */
 export function regimenChangesIn(
   medications: readonly { id: number; regimens: readonly RegimenInput[] }[],
-  range: { preparedOn: ISODate; startDate: ISODate; endDate: ISODate },
+  range: { startDate: ISODate; endDate: ISODate },
 ): { medicationId: number; from: ISODate }[] {
   return medications.flatMap((m) => {
-    const before = regimenAt(m.regimens, range.preparedOn) ?? ZERO;
+    const before = regimenAt(m.regimens, range.startDate) ?? ZERO;
     const change = m.regimens
-      .filter((r) => r.effectiveFrom > range.preparedOn && r.effectiveFrom <= range.endDate && !sameDose(r, before))
+      .filter((r) => r.effectiveFrom > range.startDate && r.effectiveFrom <= range.endDate && !sameDose(r, before))
       .reduce<RegimenInput | null>((a, r) => (!a || r.effectiveFrom < a.effectiveFrom ? r : a), null);
     return change ? [{ medicationId: m.id, from: change.effectiveFrom }] : [];
   });
+}
+
+/** The box a new one is filled like: the one reaching furthest (the same day: the last filled). */
+export function templateBox(boxes: readonly PillBoxRecord[]): PillBoxRecord | null {
+  return boxes.reduce<PillBoxRecord | null>(
+    (a, b) => (!a || b.endDate > a.endDate || (b.endDate === a.endDate && later(a, b) === b) ? b : a),
+    null,
+  );
+}
+
+/**
+ * Doses filled in the way `template` was: medications it kept out stay out (listed in
+ * `leftOut`), and a dose it left empty although the regimen of its day had one (only the morning
+ * one went in, say) stays empty. Doses the regimen did not have then, and medications new to the
+ * box, come in whole.
+ */
+export function withHabits(
+  items: readonly PillBoxItem[],
+  template: PillBoxRecord | null,
+  medications: readonly { id: number; regimens: readonly RegimenInput[] }[],
+): { items: PillBoxItem[]; leftOut: number[] } {
+  if (!template) return { items: [...items], leftOut: [] };
+  // Each medication's last item in the template, and the slots it left empty on purpose.
+  const skipped = new Map<number, (keyof Dose)[]>();
+  const lastOf = new Map<number, PillBoxItem>();
+  for (const it of template.items) {
+    const prev = lastOf.get(it.medicationId);
+    if (!prev || it.fromDate > prev.fromDate) lastOf.set(it.medicationId, it);
+  }
+  for (const [id, was] of lastOf) {
+    const regimen = regimenAt(medications.find((m) => m.id === id)?.regimens ?? [], was.fromDate) ?? ZERO;
+    skipped.set(id, SLOTS.filter((s) => was[s] === 0 && regimen[s] > 0));
+  }
+  const out = new Set<number>();
+  const kept: PillBoxItem[] = [];
+  for (const it of items) {
+    if (template.leftOut.includes(it.medicationId)) {
+      out.add(it.medicationId);
+      continue;
+    }
+    const empty = skipped.get(it.medicationId) ?? [];
+    kept.push({ ...it, ...Object.fromEntries(empty.map((s) => [s, 0])) });
+  }
+  // A medication with nothing left in any of its items is not in the box.
+  const some = new Set(kept.filter((it) => dailyTotal(it) > 0).map((it) => it.medicationId));
+  return { items: kept.filter((it) => some.has(it.medicationId)), leftOut: [...out] };
 }
 
 /** Pills of a medication a box holds over all its days (the doses of its items, day by day). */
