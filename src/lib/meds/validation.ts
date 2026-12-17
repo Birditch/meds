@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { isValidISODate } from "./dates";
+import { diffDays, isValidISODate } from "./dates";
 import { normalizeTags } from "./tags";
-import { SLOTS } from "./simulate";
+import { SLOTS, dailyTotal } from "./simulate";
 import { MISSED_DOSE_KEPT, PACK_UNITS, RESERVE_USE_REASONS } from "./types";
 
 const isHalfStep = (n: number) => Number.isInteger(n * 2);
@@ -187,6 +187,31 @@ export const importSchema = z
     return new Set(keys).size === keys.length;
   }, "同一种药的同一个厂家出现了两次");
 
+/** The most days one pill box can hold. */
+export const PILL_BOX_MAX_DAYS = 62;
+
+/**
+ * 配药: a pill box filled on `preparedOn` with the doses of `startDate`–`endDate`; each item is a
+ * medication's doses from its `fromDate` on. `leftOut`: medications kept out of the box on purpose.
+ */
+export const pillBoxSchema = z
+  .object({
+    preparedOn: dateSchema,
+    startDate: dateSchema,
+    endDate: dateSchema,
+    items: z
+      .array(z.object({ medicationId: idSchema, fromDate: dateSchema, morning: doseSchema, noon: doseSchema, evening: doseSchema }))
+      .max(2000, "药盒里的药太多"),
+    leftOut: z.array(idSchema).max(500, "药品太多").default([]),
+  })
+  .refine((v) => v.startDate >= v.preparedOn, { message: "药盒的第一天不能早于配药日期", path: ["startDate"] })
+  .refine((v) => v.endDate >= v.startDate, { message: "最后一天不能早于第一天", path: ["endDate"] })
+  .refine((v) => diffDays(v.endDate, v.startDate) < PILL_BOX_MAX_DAYS, { message: `一次最多配 ${PILL_BOX_MAX_DAYS} 天`, path: ["endDate"] })
+  .refine((v) => v.items.every((i) => i.fromDate >= v.startDate && i.fromDate <= v.endDate), "每种药的起始日期要在药盒的日期之内")
+  .refine((v) => new Set(v.items.map((i) => `${i.medicationId}|${i.fromDate}`)).size === v.items.length, "同一种药同一天出现了两次")
+  .refine((v) => v.items.some((i) => dailyTotal(i) > 0), "药盒里至少要放一种药")
+  .refine((v) => !v.items.some((i) => v.leftOut.includes(i.medicationId)), "一种药不能既放进药盒又不放");
+
 export type MedicationFields = z.input<typeof medicationSchema>;
 export type MedicationInfoFields = z.input<typeof medicationInfoSchema>;
 export type CatalogTagsFields = z.input<typeof catalogTagsSchema>;
@@ -201,3 +226,4 @@ export type MissedDoseFields = z.input<typeof missedDoseSchema>;
 export type ReserveDrawsFields = z.infer<typeof reserveDrawsSchema>;
 export type CreateMedicationFields = z.input<typeof createMedicationSchema>;
 export type ImportFields = z.input<typeof importSchema>;
+export type PillBoxFields = z.input<typeof pillBoxSchema>;

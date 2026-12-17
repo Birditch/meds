@@ -227,6 +227,54 @@ export const visits = pgTable("visits", {
   date: date({ mode: "string" }).notNull().unique("visits_date_key"),
 });
 
+/**
+ * 配药: the doses of some days sorted ahead into the pill box (药盒). The pills stay at home and in
+ * the stock; the box only says which of them are out of the bottles. A box filled later takes
+ * over the days it covers from an earlier one (those compartments were emptied and refilled).
+ * `leftOut`: medications being taken that were deliberately kept out of the box.
+ */
+export const pillBoxes = pgTable(
+  "pill_boxes",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    /** The day the box was filled. */
+    preparedOn: date({ mode: "string" }).notNull(),
+    startDate: date({ mode: "string" }).notNull(),
+    endDate: date({ mode: "string" }).notNull(),
+    leftOut: integer().array().notNull().default(sql`'{}'::integer[]`),
+    createdAt: timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("pill_boxes_order", sql`${t.startDate} >= ${t.preparedOn} and ${t.endDate} >= ${t.startDate}`),
+  ],
+);
+
+/** One medication's doses in a pill box, from `fromDate` until its next item or the box's last day. */
+export const pillBoxItems = pgTable(
+  "pill_box_items",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    boxId: integer()
+      .notNull()
+      .references(() => pillBoxes.id, { onDelete: "cascade" }),
+    medicationId: integer()
+      .notNull()
+      .references(() => medications.id, { onDelete: "cascade" }),
+    fromDate: date({ mode: "string" }).notNull(),
+    morning: numeric({ precision: 6, scale: 1, mode: "number" }).notNull().default(0),
+    noon: numeric({ precision: 6, scale: 1, mode: "number" }).notNull().default(0),
+    evening: numeric({ precision: 6, scale: 1, mode: "number" }).notNull().default(0),
+  },
+  (t) => [
+    unique("pill_box_items_box_medication_from_key").on(t.boxId, t.medicationId, t.fromDate),
+    check("pill_box_items_non_negative", sql`${t.morning} >= 0 and ${t.noon} >= 0 and ${t.evening} >= 0`),
+    check(
+      "pill_box_items_half_step",
+      sql`${halfStep("morning")} and ${halfStep("noon")} and ${halfStep("evening")}`,
+    ),
+  ],
+);
+
 /** Hospital stays, start and end day included: no medication is taken from home stock. */
 export const hospitalStays = pgTable(
   "hospital_stays",

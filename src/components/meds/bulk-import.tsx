@@ -30,6 +30,7 @@ import {
   type ImportAmount,
   type ImportEntry,
 } from "@/lib/meds/import";
+import { boxShares, inBox, type PillBoxRecord } from "@/lib/meds/pill-box";
 import { balanceAt, packBalancesAt, regimenAt, type Dose, type Moment } from "@/lib/meds/simulate";
 import { PACK_UNITS, type MedicationRecord, type PackRecord, type PackUnit } from "@/lib/meds/types";
 import { importSchema, medicationSchema, perBoxSchema, type ImportFields } from "@/lib/meds/validation";
@@ -185,6 +186,14 @@ function expectedStock(row: Row, med: MedicationRecord | undefined, status: Medi
   return packBalancesAt(status.sim, at)[Math.max(0, i)] ?? 0;
 }
 
+/** The pills of a row's pack in the pill box (`shares` per pack of each medication); 0 for a new manufacturer or medication. */
+function boxShare(boxed: Map<number, { shares: number[] }>, byId: Map<number, MedicationRecord>, r: Pick<Row, "medId" | "pack">): number {
+  const m = r.medId ? byId.get(r.medId) : undefined;
+  if (!m || r.pack === "new") return 0;
+  const i = m.packs.findIndex((p) => p.id === r.pack);
+  return boxed.get(m.id)?.shares[Math.max(0, i)] ?? 0;
+}
+
 /** "2026.11.07 周六 01:55" in Beijing time. */
 function savedAtText(ms: number) {
   const { date, minutes } = wallClock(new Date(ms));
@@ -224,15 +233,19 @@ function parseDoses(d: Doses): Dose | null {
   return { morning: values[0], noon: values[1], evening: values[2] };
 }
 
-/** `expected`: the stock the records give at the counted moment; counting exactly that changes nothing. */
-function build(row: Row, med: MedicationRecord | undefined, at: Moment, expected: number | null): Built {
+/**
+ * `expected`: the stock the records give at the counted moment; counting exactly that changes nothing.
+ * `boxed`: pills of the row's pack in the pill box then, added to a count of the bottles.
+ */
+function build(row: Row, med: MedicationRecord | undefined, at: Moment, expected: number | null, boxed = 0): Built {
   const perBoxRaw = row.perBox.trim();
   const perBoxParsed = perBoxSchema.safeParse(perBoxRaw ? Number(perBoxRaw) : null);
   const fail = (error: string): Built => ({ item: null, error, stock: null, reserve: null });
   if (!perBoxParsed.success) return fail(perBoxParsed.error.issues[0]?.message ?? `每${row.packUnit}颗数无效`);
   const perBox = perBoxParsed.data;
-  const stock = resolveImportAmount(row.stock.boxes, row.stock.loose, perBox, row.packUnit);
-  if ("error" in stock) return fail(`余量：${stock.error}`);
+  const counted_ = resolveImportAmount(row.stock.boxes, row.stock.loose, perBox, row.packUnit);
+  if ("error" in counted_) return fail(`余量：${counted_.error}`);
+  const stock = { value: counted_.value === null ? null : counted_.value + boxed };
   const reserve = resolveImportAmount(row.reserve.boxes, row.reserve.loose, perBox, row.packUnit);
   if ("error" in reserve) return fail(`储备：${reserve.error}`);
   let regimen: Dose | null = null;
@@ -281,12 +294,15 @@ export function BulkImportDialog({
   onOpenChange,
   medications,
   statuses,
+  boxes,
   now,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   medications: MedicationRecord[];
   statuses: Map<number, MedicationStatus>;
+  /** Pill boxes: a count of the bottles gets what is still in them added. */
+  boxes: PillBoxRecord[];
   now: Moment;
 }) {
   return (
@@ -299,7 +315,7 @@ export function BulkImportDialog({
           </DialogDescription>
         </DialogHeader>
         {open && (
-          <BulkImportForm medications={medications} statuses={statuses} now={now} onDone={() => onOpenChange(false)} />
+          <BulkImportForm medications={medications} statuses={statuses} boxes={boxes} now={now} onDone={() => onOpenChange(false)} />
         )}
       </DialogContent>
     </Dialog>
@@ -309,11 +325,13 @@ export function BulkImportDialog({
 function BulkImportForm({
   medications,
   statuses,
+  boxes,
   now,
   onDone,
 }: {
   medications: MedicationRecord[];
   statuses: Map<number, MedicationStatus>;
+  boxes: PillBoxRecord[];
   now: Moment;
   onDone: () => void;
 }) {
@@ -349,16 +367,33 @@ function BulkImportForm({
   };
 
   const atLater = at.date > now.date || (at.date === now.date && at.slotsDone > now.slotsDone);
+  // 药盒: the pills still in it at the counted moment, split over each medication's packs the way
+  // its doses are taken. Counting the bottles misses them, so they are added to the count.
+  const [withBox, setWithBox] = useState(true);
+  const boxed = useMemo(
+    () =>
+      new Map(
+        medications.map((m) => {
+          const s = statuses.get(m.id);
+          const pills = inBox(boxes, m.id, at);
+          const stock = m.packs.map((p) => (s ? (expectedStock(existingRow(m, p), m, s, at) ?? 0) : 0));
+          return [m.id, { ...pills, shares: boxShares(pills.pills, stock) }];
+        }),
+      ),
+    [medications, statuses, boxes, at],
+  );
+  const boxedMeds = medications.filter((m) => (boxed.get(m.id)?.pills ?? 0) > 0);
+  const extraOf = (r: Pick<Row, "medId" | "pack">) => (withBox ? boxShare(boxed, byId, r) : 0);
   const built = useMemo(
     () =>
       new Map(
         rows.map((r) => {
           const med = r.medId ? byId.get(r.medId) : undefined;
           const expected = expectedStock(r, med, r.medId ? statuses.get(r.medId) : undefined, at);
-          return [r.key, build(r, med, at, expected)];
+          return [r.key, build(r, med, at, expected, withBox ? boxShare(boxed, byId, r) : 0)];
         }),
       ),
-    [rows, byId, statuses, at],
+    [rows, byId, statuses, at, withBox, boxed],
   );
   const changes = rows.filter((r) => built.get(r.key)?.item);
   const newCount = changes.filter((r) => r.medId === null).length;
@@ -439,7 +474,8 @@ function BulkImportForm({
           brand: p.brand,
           packUnit: p.packUnit,
           perBox: p.perBox,
-          stock: expectedStock(existingRow(m, p), m, s, at) ?? 0,
+          // With the box added on submit, the list says what the bottles should hold.
+          stock: (expectedStock(existingRow(m, p), m, s, at) ?? 0) - extraOf({ medId: m.id, pack: p.id }),
           reserve: p.reserve,
           regimen,
         }));
@@ -573,6 +609,23 @@ function BulkImportForm({
             ? "清点时间不能晚于现在。"
             : `余量记为 ${fmtDate(at.date)} ${COUNT_MOMENT_LABEL[at.slotsDone]}实际数出来的颗数（盘点），之后从这个数往下推算；那天已经记的补药算在里面，之后再补的药另加。新药的服用规律从这天起生效。`}
         </p>
+        {boxedMeds.length > 0 && (
+          <label className="flex items-start gap-2 rounded-lg border px-3 py-2 text-sm">
+            <input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={withBox} onChange={(e) => setWithBox(e.target.checked)} />
+            <span className="grid gap-0.5">
+              <span>余量只数了药瓶，药盒里还没吃的自动加上</span>
+              <span className="text-xs text-muted-foreground">
+                {boxedMeds.length} 种药的药盒里还有没吃的（
+                {boxedMeds
+                  .slice(0, 4)
+                  .map((m) => `${m.name} ${fmtQty(boxed.get(m.id)!.pills)} 颗`)
+                  .join("、")}
+                {boxedMeds.length > 4 ? " 等" : ""}）。清点时间之前没吃的格子（漏服、住院），请倒回药瓶一起数。
+                {!withBox && " 不勾：填的余量已经包括药盒里的药。"}
+              </span>
+            </span>
+          </label>
+        )}
       </section>
 
       {/* 3. check */}
@@ -604,6 +657,7 @@ function BulkImportForm({
               built={built.get(r.key)!}
               at={at}
               expected={expectedStock(r, r.medId ? byId.get(r.medId) : undefined, r.medId ? statuses.get(r.medId) : undefined, at)}
+              boxed={extraOf(r)}
               medications={medications}
               onChange={(patch) => update(r.key, patch)}
               onAssign={(id) => assign(r.key, id)}
@@ -692,6 +746,7 @@ function RowEditor({
   med,
   built,
   expected,
+  boxed,
   at,
   medications,
   onChange,
@@ -704,6 +759,8 @@ function RowEditor({
   built: Built;
   /** The row's pack's stock by the records at the counted moment. */
   expected: number | null;
+  /** Its pills in the pill box then, added to what is typed (the bottles). */
+  boxed: number;
   at: Moment;
   medications: MedicationRecord[];
   onChange: (patch: Partial<Row>) => void;
@@ -724,11 +781,13 @@ function RowEditor({
   const stockHint =
     built.stock !== null ? (
       <>
-        = {fmtQty(built.stock)} 颗{expected !== null && ` · ${diffText(built.stock, expected)}`}
+        {boxed > 0 && `药瓶 ${fmtQty(built.stock - boxed)} + 药盒 ${fmtQty(boxed)} `}= {fmtQty(built.stock)} 颗
+        {expected !== null && ` · ${diffText(built.stock, expected)}`}
       </>
     ) : expected !== null ? (
       <>
-        推算 {fmtQty(expected)} 颗{packNote(expected, pack) && `（${packNote(expected, pack)}）`} · 留空不变
+        推算 {fmtQty(expected)} 颗{packNote(expected, pack) && `（${packNote(expected, pack)}）`}
+        {boxed > 0 && `，其中药盒 ${fmtQty(boxed)} 颗，药瓶应有 ${fmtQty(Math.max(0, expected - boxed))} 颗`} · 留空不变
       </>
     ) : (
       "留空则不记余量"

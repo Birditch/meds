@@ -3,13 +3,15 @@
 import { useMemo } from "react";
 import { useClock, type Clock } from "@/hooks/use-clock";
 import { intakeAt, isTaking, statusOf } from "@/lib/meds/format";
-import type { MedicationRecord, StayRecord, VisitRecord } from "@/lib/meds/types";
+import type { MedicationRecord, PillBoxRecord, StayRecord, VisitRecord } from "@/lib/meds/types";
 import { scheduleVisits } from "@/lib/meds/visits";
 
 export interface MedsData {
   medications: MedicationRecord[];
   visits: VisitRecord[];
   stays: StayRecord[];
+  /** Pill boxes filled (配药). */
+  boxes: PillBoxRecord[];
   serverClock: Clock;
 }
 

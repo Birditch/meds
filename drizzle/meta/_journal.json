@@ -85,6 +85,13 @@
       "when": 1794527348522,
       "tag": "0011_sync_slots_regular_transfer",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797493681721,
+      "tag": "0012_pill_boxes",
+      "breakpoints": true
     }
   ]
 }

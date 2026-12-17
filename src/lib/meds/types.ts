@@ -145,4 +145,6 @@ export interface StayRecord {
   endDate: ISODate;
 }
 
+export type { PillBoxItem, PillBoxRecord } from "./pill-box";
+
 export type ActionResult = { ok: true } | { ok: false; error: string };

@@ -1,11 +1,11 @@
 "use server";
 
-import { and, asc, eq, gte, lte, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { headers } from "next/headers";
 import type { z } from "zod";
 import { getDb } from "@/db";
-import { dosageRegimens, hospitalStays, medicationPacks, medications, missedDoses, reserveLogs, stockCounts, supplyLogs, visits } from "@/db/schema";
+import { dosageRegimens, hospitalStays, medicationPacks, medications, missedDoses, pillBoxItems, pillBoxes, reserveLogs, stockCounts, supplyLogs, visits } from "@/db/schema";
 import { checkAccess } from "@/lib/access";
 import { fmtDate, wallClock } from "@/lib/meds/dates";
 import { intakeAt, isTaking } from "@/lib/meds/format";
@@ -20,6 +20,7 @@ import {
   missedDoseSchema,
   medicationInfoSchema,
   packSchema,
+  pillBoxSchema,
   quantitySchema,
   regimenSchema,
   reserveDrawSchema,
@@ -35,6 +36,7 @@ import {
   type CatalogTagsFields,
   type MedicationInfoFields,
   type PackFields,
+  type PillBoxFields,
   type RegimenFields,
   type ReserveDrawFields,
   type ReserveUseFields,
@@ -788,5 +790,51 @@ export async function updateStay(id: number, input: StayFields): Promise<ActionR
 export async function deleteStay(id: number): Promise<ActionResult> {
   return run(async () => {
     await getDb().delete(hospitalStays).where(eq(hospitalStays.id, parse(idSchema, id)));
+  });
+}
+
+/* ----------------------------------- pill boxes ----------------------------------- */
+
+/** A pill box's fields, checked: filled by today, of medications that exist. */
+async function pillBoxInput(input: PillBoxFields) {
+  const box = parse(pillBoxSchema, input);
+  if (box.preparedOn > wallClock().date) throw new UserError("配药日期不能晚于今天：记的是已经配好的药盒");
+  const ids = [...new Set([...box.items.map((i) => i.medicationId), ...box.leftOut])];
+  const found = await getDb().select({ id: medications.id }).from(medications).where(inArray(medications.id, ids));
+  if (found.length !== ids.length) throw new UserError("有药品已被删除，请刷新后重新填写");
+  return box;
+}
+
+async function writeItems(tx: Tx, boxId: number, items: PillBoxFields["items"]) {
+  if (items.length) await tx.insert(pillBoxItems).values(items.map((i) => ({ boxId, ...i })));
+}
+
+/** 配药: records a pill box filled with the doses of some days; a later one takes over the days it shares with an earlier one. */
+export async function addPillBox(input: PillBoxFields): Promise<ActionResult> {
+  return run(async () => {
+    const { items, ...box } = await pillBoxInput(input);
+    await getDb().transaction(async (tx) => {
+      const [row] = await tx.insert(pillBoxes).values(box).returning({ id: pillBoxes.id });
+      await writeItems(tx, row.id, items);
+    });
+  });
+}
+
+export async function updatePillBox(id: number, input: PillBoxFields): Promise<ActionResult> {
+  return run(async () => {
+    const boxId = parse(idSchema, id);
+    const { items, ...box } = await pillBoxInput(input);
+    await getDb().transaction(async (tx) => {
+      const rows = await tx.update(pillBoxes).set(box).where(eq(pillBoxes.id, boxId)).returning({ id: pillBoxes.id });
+      if (rows.length === 0) throw new UserError("这次配药记录不存在或已被删除");
+      await tx.delete(pillBoxItems).where(eq(pillBoxItems.boxId, boxId));
+      await writeItems(tx, boxId, items);
+    });
+  });
+}
+
+export async function deletePillBox(id: number): Promise<ActionResult> {
+  return run(async () => {
+    await getDb().delete(pillBoxes).where(eq(pillBoxes.id, parse(idSchema, id)));
   });
 }

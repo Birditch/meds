@@ -101,6 +101,21 @@ medication is fully covered** — e.g. `能吃到：2027.01.06 周三`, with
   thrown away: the stock goes down as if taken, only the record is kept). The card shows today's
   missed doses. Undoing one counts the dose as taken again and takes back what it put in the
   reserve; undoing its 漏服放入 entry undoes the missed dose with it.
+- **Pill box (药盒 · 配药)** (药盒 on the board): the doses of the next days sorted ahead into a
+  pill box, recorded as one filling: the day it was filled (past days too), the days it holds and
+  each medication's 早 / 中 / 晚 pills, filled in from the regimen. When a regimen changes inside
+  the days, the form asks whether the box followed each day's regimen or the one of the day it
+  was filled (an old formula). Medications kept out of the box on purpose are unticked. The pills
+  are still at home and in the stock: filling a box changes no projection. A box filled later
+  takes over the days it shares with an earlier one (those compartments were refilled; the old
+  pills went back into the bottles, still in the stock). The card shows how many of the stock are
+  in the box and in the bottles, and how far the box goes. **过时**: a day ahead whose compartment
+  no longer matches the regimen (other doses, a medication stopped, or one started and not in
+  it) is flagged on the card and in the dialog, with 重配 prefilled for those days. **一键录入**
+  adds what is still in the box after the counted moment to the counted stock ("余量只数了药瓶",
+  on by default), split over the manufacturers in the order the doses are taken; earlier
+  compartments count as emptied, so pills left in them go back into the bottles before counting
+  ([`src/lib/meds/pill-box.ts`](src/lib/meds/pill-box.ts)).
 - **Where a refill goes**: a medication not being taken has no current stock to add to, so its
   补药 goes to the reserve (the server refuses a stock supply for it), and so does the initial
   amount of a new medication created without a regimen. One being taken offers 新开的药,

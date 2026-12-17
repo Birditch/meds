@@ -2,7 +2,8 @@ import { connection } from "next/server";
 import { isValidISODate, wallClock } from "@/lib/meds/dates";
 import { finalDose, momentAt } from "@/lib/meds/simulate";
 import { reserveEstimate, statusOf } from "@/lib/meds/format";
-import { listMedications, listStays, listVisits } from "@/lib/meds/repo";
+import { inBox } from "@/lib/meds/pill-box";
+import { listMedications, listPillBoxes, listStays, listVisits } from "@/lib/meds/repo";
 import { scheduleVisits } from "@/lib/meds/visits";
 
 /**
@@ -21,7 +22,7 @@ export async function GET(request: Request) {
   }
   const now = momentAt(today, minutes);
 
-  const [records, visits, stays] = await Promise.all([listMedications(), listVisits(), listStays()]);
+  const [records, visits, stays, pillBoxes] = await Promise.all([listMedications(), listVisits(), listStays(), listPillBoxes()]);
   const schedule = scheduleVisits(visits, now.date);
   const pauses = stays.map((s) => ({ start: s.startDate, end: s.endDate }));
   const medications = records.map(({ searchKeys, ...m }) => {
@@ -32,6 +33,7 @@ export async function GET(request: Request) {
       projection: {
         currentRegimen: s.current,
         balanceNow: s.balanceNow,
+        inPillBox: inBox(pillBoxes, m.id, now),
         outcome: s.sim.outcome,
         finalDose: finalDose(s.sim.outcome),
         conclusion: s.conclusion,
@@ -41,5 +43,5 @@ export async function GET(request: Request) {
       },
     };
   });
-  return Response.json({ now, visits, hospitalStays: stays, medications }, { headers: { "cache-control": "no-store" } });
+  return Response.json({ now, visits, hospitalStays: stays, pillBoxes, medications }, { headers: { "cache-control": "no-store" } });
 }

@@ -1,9 +1,9 @@
 "use client";
 
-import { ArchiveIcon, ChartSplineIcon, ClipboardListIcon, DatabaseIcon, PillIcon, PlusIcon, SearchIcon, SettingsIcon, TagIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ChartSplineIcon, ClipboardListIcon, DatabaseIcon, LayoutGridIcon, PillIcon, PlusIcon, SearchIcon, SettingsIcon, TagIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,6 +23,7 @@ import {
   type MedicationStatus,
   type Tone,
 } from "@/lib/meds/format";
+import { boxMismatches, boxThrough, inBox, type BoxMismatch, type InBox } from "@/lib/meds/pill-box";
 import { searchMedications } from "@/lib/meds/search";
 import { SLOTS, SLOT_LABEL, SLOT_NAME } from "@/lib/meds/simulate";
 import { drugKey, groupStrengths, sortStrengths } from "@/lib/meds/similar";
@@ -39,6 +40,7 @@ import { MissedDoseDialog } from "./missed-doses";
 import { PageTitle } from "./page-title";
 import { packLabel } from "./forms";
 import { PackAmounts } from "./packs";
+import { PillBoxDialog, mismatchText, refillDraft, type BoxDraft } from "./pill-box";
 import { StatusBadge, toneText } from "./status-badge";
 import { StrengthTabs } from "./strength-tabs";
 import { TONE_CLASS, TagBadges } from "./tags";
@@ -60,8 +62,14 @@ function tabHref(tab: Tab, search: string) {
 
 /** 药品: every medication's card, 在吃 first, with the dialogs that record supplies, regimens and counts. */
 export function Board(data: MedsData) {
-  const { medications } = data;
+  const { medications, boxes } = data;
   const { clock, now, pauses, upcoming, statuses, intakes, taking, notTaking } = useMeds(data);
+  // 药盒: what each medication has in it now, how far it goes, and where it no longer matches the regimen.
+  const inBoxNow = useMemo(() => new Map(medications.map((m) => [m.id, inBox(boxes, m.id, now)])), [boxes, medications, now]);
+  const boxedThrough = useMemo(() => boxThrough(boxes, now), [boxes, now]);
+  const mismatches = useMemo(() => boxMismatches(boxes, medications, now, pauses), [boxes, medications, now, pauses]);
+  const [boxDialog, setBoxDialog] = useState<{ draft: BoxDraft | null } | null>(null);
+  const openBoxes = (draft: BoxDraft | null = null) => setBoxDialog({ draft });
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [matchingCatalog, setMatchingCatalog] = useState(false);
@@ -135,6 +143,21 @@ export function Board(data: MedsData) {
             <Link href="/visits" className="underline-offset-4 hover:text-foreground hover:underline">
               {nextVisit ? `下次就诊 ${fmtDate(nextVisit)}（${daysFromToday(nextVisit, clock.date)}）` : "还没安排下次就诊"}
             </Link>
+            {boxedThrough && (
+              <button type="button" className="ml-2 underline-offset-4 hover:text-foreground hover:underline" onClick={() => openBoxes()}>
+                · 药盒配到 {fmtDate(boxedThrough)}
+              </button>
+            )}
+            {mismatches.length > 0 && (
+              <button
+                type="button"
+                className="ml-2 inline-flex items-center gap-1 text-amber-700 underline-offset-4 hover:underline dark:text-amber-400"
+                onClick={() => openBoxes()}
+              >
+                <TriangleAlertIcon className="size-3.5" />
+                药盒过时，{new Set(mismatches.map((x) => x.medicationId)).size} 种药要重配
+              </button>
+            )}
             {gaps > 0 && (
               <Link href="/visits" className="ml-2 inline-flex items-center gap-1 text-amber-700 underline-offset-4 hover:underline dark:text-amber-400">
                 <TriangleAlertIcon className="size-3.5" />
@@ -166,6 +189,12 @@ export function Board(data: MedsData) {
             </Badge>
           )}
         </Button>
+        {medications.length > 0 && (
+          <Button variant="outline" onClick={() => openBoxes()} title="把后面几天的药提前分进药盒后，在这里记下来">
+            <LayoutGridIcon />
+            药盒
+          </Button>
+        )}
         {medications.length > 0 && (
           <Button variant="outline" onClick={() => setMatchingCatalog(true)}>
             <DatabaseIcon />
@@ -318,6 +347,9 @@ export function Board(data: MedsData) {
                 tone={toneOf}
                 status={statuses.get(m.id)!}
                 intake={intakes.get(m.id)!}
+                box={inBoxNow.get(m.id)!}
+                boxMismatches={mismatches.filter((x) => x.medicationId === m.id)}
+                onRefill={(x) => openBoxes(refillDraft(x, now))}
                 onSupply={() => setPanel({ kind: "supply", id: m.id })}
                 onRegimen={() => setPanel({ kind: "regimen", id: m.id })}
                 onReserve={() => setPanel({ kind: "reserve", id: m.id })}
@@ -339,7 +371,16 @@ export function Board(data: MedsData) {
         medications={medications}
         onSupply={(id) => setPanel({ kind: "supply", id })}
       />
-      <BulkImportDialog open={importing} onOpenChange={setImporting} medications={medications} statuses={statuses} now={now} />
+      <BulkImportDialog open={importing} onOpenChange={setImporting} medications={medications} statuses={statuses} boxes={boxes} now={now} />
+      <PillBoxDialog
+        open={boxDialog !== null}
+        onOpenChange={(o) => !o && setBoxDialog(null)}
+        boxes={boxes}
+        medications={medications}
+        mismatches={mismatches}
+        now={now}
+        draft={boxDialog?.draft}
+      />
       <CatalogMatchDialog open={matchingCatalog} onOpenChange={setMatchingCatalog} medications={medications} />
       <AddSupplyDialog medication={open("supply")} onOpenChange={close} today={clock.date} pauses={pauses} visits={upcoming} {...strengths} />
       <RegimenDialog medication={open("regimen")} onOpenChange={close} today={clock.date} {...strengths} />
@@ -391,6 +432,9 @@ function MedicationCard({
   tone,
   status,
   intake,
+  box,
+  boxMismatches,
+  onRefill,
   onSupply,
   onRegimen,
   onReserve,
@@ -407,6 +451,11 @@ function MedicationCard({
   tone: (m: MedicationRecord) => Tone | null;
   status: MedicationStatus;
   intake: Intake;
+  /** Its pills in the pill box now. */
+  box: InBox;
+  /** Days ahead where the pill box no longer matches its regimen. */
+  boxMismatches: BoxMismatch[];
+  onRefill: (mismatches: BoxMismatch[]) => void;
   onSupply: () => void;
   onRegimen: () => void;
   onReserve: () => void;
@@ -489,12 +538,32 @@ function MedicationCard({
           <Row label="今日当前剩余">
             <span className="text-xl font-semibold">{fmtQty(status.balanceNow)} 颗</span>
             {multi ? <PackAmounts shares={shares} of="stock" /> : balanceNote && <span className="text-xs text-muted-foreground">{balanceNote}</span>}
+            {box.pills > 0 && (
+              <span className="text-xs text-muted-foreground">
+                {box.pills <= status.balanceNow
+                  ? `其中药盒 ${fmtQty(box.pills)} 颗（配到 ${fmtDate(box.until!)}）· 药瓶 ${fmtQty(status.balanceNow - box.pills)} 颗`
+                  : `药盒里有 ${fmtQty(box.pills)} 颗，比记录的余量还多：请盘点`}
+              </span>
+            )}
             {!taking && (
               <button type="button" className="text-xs text-primary underline-offset-4 hover:underline" onClick={onTransfer}>
                 转入储备
               </button>
             )}
           </Row>
+        )}
+        {boxMismatches.length > 0 && (
+          <div className="grid gap-1 text-xs text-amber-700 dark:text-amber-400">
+            {boxMismatches.map((x) => (
+              <p key={`${x.boxId}-${x.start}`} className="flex items-start gap-1.5">
+                <TriangleAlertIcon className="mt-px size-3.5 shrink-0" />
+                药盒过时：{mismatchText(x, today)}
+              </p>
+            ))}
+            <button type="button" className="justify-self-start pl-5 text-primary underline-offset-4 hover:underline" onClick={() => onRefill(boxMismatches)}>
+              重配这几天
+            </button>
+          </div>
         )}
         {hasRecords(status) && (
           <div className="grid gap-1.5 rounded-lg bg-muted/50 p-3">

@@ -2,10 +2,10 @@ import "server-only";
 
 import { asc } from "drizzle-orm";
 import { getDb } from "@/db";
-import { dosageRegimens, hospitalStays, medicationPacks, medications, missedDoses, reserveLogs, stockCounts, supplyLogs, visits } from "@/db/schema";
+import { dosageRegimens, hospitalStays, medicationPacks, medications, missedDoses, pillBoxItems, pillBoxes, reserveLogs, stockCounts, supplyLogs, visits } from "@/db/schema";
 import { pinyinKeys } from "./pinyin";
 import { sortTags, tagSearchWords } from "./tags";
-import type { CountRecord, MedicationRecord, PackRecord, StayRecord, VisitRecord } from "./types";
+import type { CountRecord, MedicationRecord, PackRecord, PillBoxRecord, StayRecord, VisitRecord } from "./types";
 
 /** Every medication with its full history. The data set is one household's, so load it whole. */
 export async function listMedications(): Promise<MedicationRecord[]> {
@@ -117,4 +117,20 @@ export async function listVisits(): Promise<VisitRecord[]> {
 
 export async function listStays(): Promise<StayRecord[]> {
   return getDb().select().from(hospitalStays).orderBy(asc(hospitalStays.startDate));
+}
+
+/** Every pill box filled (配药), the earliest filled first, with its items. */
+export async function listPillBoxes(): Promise<PillBoxRecord[]> {
+  const db = getDb();
+  const [boxes, items] = await Promise.all([
+    db.select().from(pillBoxes).orderBy(asc(pillBoxes.preparedOn), asc(pillBoxes.id)),
+    db.select().from(pillBoxItems).orderBy(asc(pillBoxItems.medicationId), asc(pillBoxItems.fromDate)),
+  ]);
+  const byBox = new Map<number, PillBoxRecord>(
+    boxes.map((b) => [b.id, { id: b.id, preparedOn: b.preparedOn, startDate: b.startDate, endDate: b.endDate, leftOut: b.leftOut, items: [] }]),
+  );
+  for (const it of items) {
+    byBox.get(it.boxId)?.items.push({ medicationId: it.medicationId, fromDate: it.fromDate, morning: it.morning, noon: it.noon, evening: it.evening });
+  }
+  return [...byBox.values()];
 }
